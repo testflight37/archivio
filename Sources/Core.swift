@@ -55,7 +55,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var crStart = Date.distantPast
     private var crSeg = 0
     private var crFails = 0
-    private let crRate: Double = 16000
+    private var crRate: Double = 16000
     // guardia del file: se il classico dice di registrare ma il file non cresce, il microfono e' perso
     private var crLastSize = -1
     private var crSameSize = 0
@@ -805,37 +805,49 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     // MARK: - build 95: registratore classico (AVAudioRecorder), segmenti di 90 s
+    // build 122: il campionamento non e' piu' fisso a 16000: si usa quello della sessione
+    // (dopo YouTube/Instagram l'hardware passa a 48000 e con 16000 record() falliva sempre).
     private func startClassic(_ why: String) {
         if micOff { return }
         if let r = cr, r.isRecording { return }
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let s = AVAudioSession.sharedInstance()
+        try? s.setActive(true)
+        let hw = s.sampleRate > 0 ? s.sampleRate : 44100
+        var rates: [Double] = [hw]
+        for x in [44100.0, 16000.0] where abs(x - hw) > 1 { rates.append(x) }
         crSeg += 1
         let url = URL(fileURLWithPath: NSTemporaryDirectory() + "cr-\(crSeg).wav")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: crRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false
-        ]
-        guard let r = try? AVAudioRecorder(url: url, settings: settings) else {
-            crFails += 1
-            recovAdd("95 init fallito (" + why + ")")
-            return
+        for rate in rates {
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                AVSampleRateKey: rate,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false
+            ]
+            guard let r = try? AVAudioRecorder(url: url, settings: settings) else {
+                crFails += 1
+                recovAdd("122 init fallito \(Int(rate)) (" + why + ")")
+                continue
+            }
+            if r.prepareToRecord(), r.record() {
+                cr = r
+                crRate = rate
+                crStart = Date()
+                crFails = 0
+                crLastSize = -1
+                crSameSize = 0
+                lastBufAt = Date()
+                recovAdd("122 recorder OK \(Int(rate)) (" + why + ")")
+                return
+            }
         }
-        if r.prepareToRecord(), r.record() {
-            cr = r
-            crStart = Date()
-            crFails = 0
-            crLastSize = -1
-            crSameSize = 0
-            lastBufAt = Date()
-            recovAdd("95 recorder OK (" + why + ")")
-        } else {
-            crFails += 1
-            recovAdd("95 record() false (" + why + ")")
-        }
+        crFails += 1
+        recovAdd("122 record() false (" + why + ") hw=" + String(Int(hw))
+                  + " fmt=" + String(Int(s.sampleRate)) + "/" + String(s.inputNumberOfChannels)
+                  + " cat=" + s.category.rawValue + " rotta=" + String(s.currentRoute.inputs.count)
+                  + " altro=" + (s.isOtherAudioPlaying ? "si" : "no"))
     }
 
     private func stopClassic() {
@@ -904,10 +916,26 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         suoniSistema()
         startSilent()
         startClassic(why)
-        let ok = (cr?.isRecording == true)
+        var ok = (cr?.isRecording == true)
+        if !ok {
+            // build 122: seconda prova con la sessione rifatta da zero (l'OFF puo' aver
+            // lasciato l'ingresso scollegato)
+            recovAdd("122 seconda prova: reset sessione")
+            try? s.setActive(false, options: [])
+            usleep(300_000)
+            try? s.setCategory(.playAndRecord, mode: .default,
+                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            do { try s.setActive(true) } catch {
+                recovAdd("122 setActive ko: " + String((error as NSError).code))
+            }
+            suoniSistema()
+            startSilent()
+            startClassic(why + " prova2")
+            ok = (cr?.isRecording == true)
+        }
         if ok { ritentaON = 0 }
         ultimoResetDuro = Date()
-        recovAdd("121 esito: " + (ok ? "OK" : "NO")
+        recovAdd("122 esito: " + (ok ? "OK" : "NO")
                   + " fmt=" + String(Int(s.sampleRate)) + "/" + String(s.inputNumberOfChannels)
                   + " cat=" + s.category.rawValue + " rotta=" + String(s.currentRoute.inputs.count))
         if !ok && !micOff {
@@ -1442,7 +1470,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         do {
             let r2 = try AVAudioRecorder(url: URL(fileURLWithPath: path), settings: [
                 AVFormatIDKey: Int(kAudioFormatLinearPCM),
-                AVSampleRateKey: 22050,
+                AVSampleRateKey: (session.sampleRate > 0 ? session.sampleRate : 22050),
                 AVNumberOfChannelsKey: 1,
                 AVLinearPCMBitDepthKey: 16,
                 AVLinearPCMIsFloatKey: false,
