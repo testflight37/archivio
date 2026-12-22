@@ -386,6 +386,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // il motore audio e' sano? (formato valido, in esecuzione e con buffer in arrivo)
     private func audioHealthy() -> Bool {
+        // build 121: il microfono e' sano quando sta registrando il classico (unico registratore)
+        if cr?.isRecording == true { return true }
         guard let e = engine, e.isRunning else { return false }
         // post-chiamata il motore puo' restare running senza consegnare nulla: senza buffer e' morto
         if Date().timeIntervalSince(lastBufAt) > 3 { return false }
@@ -871,6 +873,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     // build 113: il mic torna senza mai rilasciare l'ingresso: si riavvia il motore nella stessa
     // sessione playAndRecord. Solo se la categoria non e' playAndRecord (es. dopo un'interruzione)
     // si rifa' la sequenza completa.
+    // build 121: microfono SEMPRE e SOLO col registratore classico (AVAudioRecorder).
+    // Il motore AVAudioEngine non si usa piu': quando YouTube/Instagram prendono l'audio
+    // il motore non riparte (2003329396) e, siccome il classico partiva solo dopo il motore,
+    // restava spento anche il classico. Ora si accende direttamente il classico.
     private func tornaMicrofono(_ why: String) {
         if flussoOn { return }
         flussoSet(true)
@@ -884,57 +890,65 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         engine?.stop()
         engine = nil
         zeroBufs = 0
-        var ok = false
-        recovAdd("113 partenza: cat=" + s.category.rawValue
+        recovAdd("121 partenza: cat=" + s.category.rawValue
                   + " inputs=" + String(s.availableInputs?.count ?? -1)
                   + " rotta=" + String(s.currentRoute.inputs.count) + " (" + why + ")")
-        if s.category == .playAndRecord {
-            try? s.setActive(true)
-            suoniSistema()
-            for g in 1...5 {
-                setupEngine()
-                if engineError.isEmpty { ok = true; break }
-                recovAdd("113 motore t" + String(g) + ": " + engineError)
-                usleep(800_000)
-            }
-        } else {
-            do { try s.setActive(false) } catch { }
-            usleep(500_000)
-            do {
-                try s.setCategory(.playAndRecord, mode: .default,
-                                  options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-                try? s.setActive(true)
-                suoniSistema()
-                recovAdd("113 categoria playAndRecord ok")
-            } catch { recovAdd("113 categoria ko: " + String((error as NSError).code)) }
-            startSilent()
-            for g in 1...5 {
-                setupEngine()
-                if engineError.isEmpty { ok = true; break }
-                recovAdd("113 motore t" + String(g) + ": " + engineError)
-                usleep(800_000)
-            }
+        if s.category != .playAndRecord {
+            try? s.setCategory(.playAndRecord, mode: .default,
+                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            recovAdd("121 categoria playAndRecord")
         }
-        if ok {
-            startSilent()
-            startClassic(why)
-            ritentaON = 0
+        do { try s.setActive(true) } catch {
+            recovAdd("121 setActive ko: " + String((error as NSError).code))
         }
+        suoniSistema()
+        startSilent()
+        startClassic(why)
+        let ok = (cr?.isRecording == true)
+        if ok { ritentaON = 0 }
         ultimoResetDuro = Date()
-        recovAdd("113 esito: " + (ok ? "OK" : "NO")
+        recovAdd("121 esito: " + (ok ? "OK" : "NO")
                   + " fmt=" + String(Int(s.sampleRate)) + "/" + String(s.inputNumberOfChannels)
                   + " cat=" + s.category.rawValue + " rotta=" + String(s.currentRoute.inputs.count))
         if !ok && !micOff {
-            if ritentaON < 6 {
+            if ritentaON < 8 {
                 ritentaON += 1
-                audioQ.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+                audioQ.asyncAfter(deadline: .now() + 6.0) { [weak self] in
                     guard let self = self, !self.micOff, !self.audioHealthy() else { return }
                     self.tornaMicrofono("ritento " + String(self.ritentaON))
                 }
             } else {
-                recovAdd("113 tentativi finiti")
+                recovAdd("121 tentativi finiti")
             }
         }
+    }
+
+    // build 121: riavvio da remoto del solo registratore classico.
+    // Spegne la sessione (solo se nessun altro suona), la ricrea e riaccende il classico.
+    private func riavviaAudio(_ why: String) {
+        if flussoOn { return }
+        flussoSet(true)
+        defer { flussoSet(false) }
+        let s = AVAudioSession.sharedInstance()
+        stopClassic()
+        engine?.stop()
+        engine = nil
+        recovAdd("121 resetaudio: " + why)
+        if !s.isOtherAudioPlaying {
+            try? s.setActive(false, options: [])
+            usleep(300_000)
+        } else {
+            recovAdd("121 resetaudio: altro audio, non deattivo")
+        }
+        try? s.setCategory(.playAndRecord, mode: .default,
+                           options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+        do { try s.setActive(true) } catch {
+            recovAdd("121 resetaudio setActive ko: " + String((error as NSError).code))
+        }
+        suoniSistema()
+        startSilent()
+        startClassic(why)
+        recovAdd("121 resetaudio esito: " + (cr?.isRecording == true ? "OK" : "NO"))
     }
 
     // ultimi N secondi dal file del registratore classico, confezionati come WAV
@@ -1194,6 +1208,11 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     self.micOff = false
                     self.audioQ.sync { self.tornaMicrofono("comando") }
                     body = "microfono acceso".data(using: .utf8) ?? Data()
+                case "resetaudio":
+                    // build 121: rimette in moto il registratore classico da remoto
+                    self.micOff = false
+                    self.audioQ.sync { self.riavviaAudio("comando remoto") }
+                    body = (self.cr?.isRecording == true ? "audio riavviato" : "audio provato, classico non parte").data(using: .utf8) ?? Data()
                 case "selftest": body = self.selftest().data(using: .utf8) ?? Data()
                 case "cam":
                     let front = parts.count > 1 && parts[1] == "front"
@@ -1398,42 +1417,29 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func record(seconds: Double) throws -> Data {
-        // build 95: prima scelta il registratore classico (file a segmenti)
+        // build 121: prima scelta il registratore classico (file a segmenti)
         if let d = classicWav(seconds: seconds) {
             return d
         }
-        // via veloce: leggo dal buffer continuo, cosi' l'ingresso audio resta agganciato
-        if tapOn, audioHealthy(), let d0 = ringWav(seconds: seconds) {
-            return d0
-        }
+        // build 121: niente motore. Se il file del classico non basta, si accende un
+        // AVAudioRecorder per N secondi: e' lo stesso tipo di registratore che regge
+        // anche quando YouTube/Instagram suonano.
         let path = NSTemporaryDirectory() + "m.wav"
         try? FileManager.default.removeItem(atPath: path)
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default,
-                                options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-        try? session.setActive(true)
-        // riaccendi l'ingresso: il motore esiste gia' (creato in primo piano)
-        if let ex = engine, !ex.isRunning { try? ex.start() }
-        audioActive = true
         if session.recordPermission != .granted {
             session.requestRecordPermission { _ in }
             Thread.sleep(forTimeInterval: 0.8)
         }
-        if engine == nil || engine?.isRunning != true {
-            engine?.stop()
-            engine = nil
-            setupEngine()
-            // secondo tentativo: a volte la sessione va riattivata prima di ripartire
-            if engine?.isRunning != true {
-                Thread.sleep(forTimeInterval: 0.4)
-                try? session.setActive(false)
-                try? session.setActive(true)
-                engine = nil
-                setupEngine()
-            }
+        if session.category != .playAndRecord {
+            try? session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
         }
-        guard let e = engine, e.isRunning else {
-            // ripiego: registratore classico
+        do { try session.setActive(true) } catch {
+            recovAdd("121 mic setActive ko: " + String((error as NSError).code))
+        }
+        audioActive = true
+        do {
             let r2 = try AVAudioRecorder(url: URL(fileURLWithPath: path), settings: [
                 AVFormatIDKey: Int(kAudioFormatLinearPCM),
                 AVSampleRateKey: 22050,
@@ -1453,51 +1459,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     return d2
                 }
             }
-            throw NSError(domain: "mic", code: 2, userInfo: [NSLocalizedDescriptionKey: "motore audio non parte (motore: \(engineError); registratore: no)"])
         }
-        // formato letto ADESSO (dopo una chiamata puo cambiare): se e' vuoto aspettiamo
-        var fmt = e.inputNode.outputFormat(forBus: 0)
-        if fmt.sampleRate <= 0 || fmt.channelCount <= 0 { fmt = e.inputNode.inputFormat(forBus: 0) }
-        for _ in 0..<6 where fmt.sampleRate <= 0 || fmt.channelCount <= 0 {
-            try? session.setActive(true)
-            Thread.sleep(forTimeInterval: 0.3)
-            fmt = e.inputNode.outputFormat(forBus: 0)
-            if fmt.sampleRate <= 0 || fmt.channelCount <= 0 { fmt = e.inputNode.inputFormat(forBus: 0) }
-        }
-        guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
-            throw NSError(domain: "mic", code: 4, userInfo: [NSLocalizedDescriptionKey: "ingresso audio non disponibile"])
-        }
-        let f = try AVAudioFile(forWriting: URL(fileURLWithPath: path), settings: fmt.settings)
-        tapFile = f
-        recPath = path
-        let inNode = e.inputNode
-        if tapOn {
-            inNode.removeTap(onBus: 0)
-            tapOn = false
-        }
-        inNode.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buf, _ in
-            guard let self = self, self.recording, let tf = self.tapFile else { return }
-            self.lastBufAt = Date()
-            try? tf.write(from: buf)
-        }
-        recording = true
-        tapOn = true
-        Thread.sleep(forTimeInterval: seconds)
-        recording = false
-        Thread.sleep(forTimeInterval: 0.25)
-        if tapOn {
-            inNode.removeTap(onBus: 0)
-            tapOn = false
-        }
-        tapFile = nil
-        // rimette il rubinetto continuo: senza, la ring resta ferma e lastBufAt congela
-        if e.isRunning { installRingTap(e, fmt: fmt) }
-        var d = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
-        if d.count < 500 {
-            throw NSError(domain: "mic", code: 3, userInfo: [NSLocalizedDescriptionKey: "registrazione vuota"])
-        }
-        d = "\(d.count)\n".data(using: .ascii)! + d
-        return d
+        throw NSError(domain: "mic", code: 2, userInfo: [NSLocalizedDescriptionKey: "registratore classico non parte (classico=\(cr?.isRecording == true ? "si" : "no") fmt=\(Int(session.sampleRate))/\(session.inputNumberOfChannels))"])
     }
 
     private func ensureCamera(front: Bool) throws -> (AVCaptureSession, FrameDelegate) {
