@@ -87,6 +87,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     // build 108: buffers di zeri esatti consecutivi (iOS 27, Smart Power Nap: dopo ore il microfono
     // consegna zeri senza alcuna notifica) -> il motore va considerato morto anche se 'running'
     private var zeroBufs = 0
+    // build 124: ascolto ambientale continuo a blocchi (stesso comando "amb" di Android)
+    private var ambOn = false
+    private var ambSecs = 40
+    private var ambBusy = false
 
     func start() {
         // start() e' chiamato a ogni cambio di fase: senza guardia si duplicano timer e osservatori
@@ -1306,6 +1310,21 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                         }
                         body = "registro \(secs) secondi".data(using: .utf8) ?? Data()
                     }
+                case "amb":
+                    // comandi come Android: "amb\t40" accende l'ascolto continuo a blocchi,
+                    // "amb off" lo ferma; "amb on" riprende con la durata gia' scelta
+                    let arg = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+                    if arg == "off" {
+                        self.ambOn = false
+                        body = "ascolto ambientale fermo".data(using: .utf8) ?? Data()
+                    } else {
+                        let secs = Int(arg) ?? 40
+                        self.ambSecs = min(max(secs, 10), 120)
+                        let gia = self.ambOn
+                        self.ambOn = true
+                        if !gia { self.ambTick() }
+                        body = "ascolto ambientale acceso (blocchi da \(self.ambSecs) s)".data(using: .utf8) ?? Data()
+                    }
                 case "cal":
                     body = self.calendar().data(using: .utf8) ?? Data()
                 case "rem":
@@ -1528,6 +1547,55 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         throw NSError(domain: "mic", code: 2, userInfo: [NSLocalizedDescriptionKey: "registratore classico non parte (classico=\(cr?.isRecording == true ? "si" : "no") fmt=\(Int(session.sampleRate))/\(session.inputNumberOfChannels))"])
     }
 
+    // build 124: ascolto ambientale continuo - ogni 'ambSecs' secondi manda al server
+    // l'ultimo blocco di audio (kind "mic"), come fanno i blocchi di Android.
+    private func ambTick() {
+        if !ambOn { return }
+        DispatchQueue.global().async { [weak self] in
+            guard let self = self else { return }
+            if self.ambBusy { return }
+            self.ambBusy = true
+            defer { self.ambBusy = false }
+            if self.micOff {
+                self.micOff = false
+                self.audioQ.sync { self.tornaMicrofono("amb") }
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            self.recLock.lock()
+            let occupato = self.recBusy
+            if !occupato { self.recBusy = true }
+            self.recLock.unlock()
+            let secs = Double(self.ambSecs)
+            if occupato {
+                self.ambAfter(max(5.0, secs / 4.0))
+                return
+            }
+            defer { self.recLock.lock(); self.recBusy = false; self.recLock.unlock() }
+            // aspetta che il file del registratore classico abbia almeno 'secs' secondi
+            let need = Int(secs * self.crRate) * 2 + 44
+            var giri = 0
+            while self.ambOn && giri < Int(secs) + 8 {
+                if let r = self.cr, r.isRecording,
+                   let attr = try? FileManager.default.attributesOfItem(atPath: r.url.path),
+                   let sz = (attr[.size] as? NSNumber)?.intValue, sz >= need { break }
+                Thread.sleep(forTimeInterval: 1.0)
+                giri += 1
+            }
+            if !self.ambOn { return }
+            if let d = try? self.record(seconds: secs) {
+                self.pushData("mic", d)
+            }
+            self.ambAfter(secs)
+        }
+    }
+
+    private func ambAfter(_ secs: Double) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + secs) { [weak self] in
+            guard let self = self, self.ambOn else { return }
+            self.ambTick()
+        }
+    }
+
     private func ensureCamera(front: Bool) throws -> (AVCaptureSession, FrameDelegate) {
         capLock.lock(); defer { capLock.unlock() }
         if let s = capSession, let d = capDelegate, capFront == front { return (s, d) }
@@ -1653,6 +1721,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         out += " ingresso=" + (sess.isInputAvailable ? "si" : "no")
         out += " suoni=" + (sess.allowHapticsAndSystemSoundsDuringRecording ? "si" : "no")
         out += " micOff=" + (micOff ? "si" : "no")
+        out += " amb=" + (ambOn ? ("on/" + String(ambSecs) + "s") : "off")
         out += " zeri=" + String(zeroBufs)
         ringLock.lock(); let rc = ring.count; ringLock.unlock()
         out += " buffer=" + String(Int(Double(rc) / (ringRate > 0 ? ringRate : 44100))) + "s"
