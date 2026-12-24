@@ -96,7 +96,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         UIDevice.current.isBatteryMonitoringEnabled = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         setupAudio()
-        audioQ.async { self.startClassic("avvio") }
+        audioQ.async { self.startClassic("avvio", force: true) }
         setupLocation()
         // guardia del keep-alive: se il player silenzioso si ferma, lo riaccende
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -123,9 +123,16 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     let sz = (attr?[.size] as? NSNumber)?.intValue ?? -1
                     if sz == self.crLastSize { self.crSameSize += 1 } else { self.crSameSize = 0; self.crLastSize = sz }
                 }
-                if !self.flussoOn && !self.micOff && (self.cr?.isRecording != true || Date().timeIntervalSince(self.crStart) > 90 || self.crSameSize >= 2) {
+                // build 123: il registratore gira anche con mic OFF (file di scarto): si ruota
+                // ogni 90 s e si cancella il file vecchio in tutti e due i casi
+                let giro = (self.cr?.isRecording != true
+                            || Date().timeIntervalSince(self.crStart) > 90
+                            || self.crSameSize >= 2)
+                if !self.flussoOn && giro {
+                    let fu = self.cr?.url
                     self.stopClassic()
-                    self.startClassic("timer")
+                    if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
+                    self.startClassic(self.micOff ? "micOff ruota" : "timer", force: self.micOff)
                 }
             }
         }
@@ -312,14 +319,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func setupAudio() {
         do {
             let session = AVAudioSession.sharedInstance()
-            // build 108: se all'avvio il microfono e' spento (micOff salvato) si parte in sola
-            // riproduzione, cosi' l'icona arancione non c'e'; acceso -> playAndRecord come prima.
-            if micOff {
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            } else {
-                try session.setCategory(.playAndRecord, mode: .default,
-                                        options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            }
+            // build 123: sempre playAndRecord, anche con mic OFF salvato (l'ingresso resta armato)
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
             try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
             try session.setActive(true)
         } catch { }
@@ -543,7 +545,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
             Thread.sleep(forTimeInterval: 0.4)
             if self.micOff {
-                do { try s.setCategory(.playback, mode: .default, options: [.mixWithOthers]) }
+                do { try s.setCategory(.playAndRecord, mode: .default,
+                                      options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]) }
                 catch { self.recovAdd("104 categoria ko: " + error.localizedDescription) }
             } else {
                 do {
@@ -561,6 +564,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self.setupEngine()
                 self.recovAdd("104 motore: " + (self.engineError.isEmpty ? "OK" : self.engineError))
                 self.audioQ.async { self.startClassic("104 reset") }
+            } else {
+                // build 123: con mic OFF il registratore si riarma subito (resta acceso)
+                self.audioQ.async { self.startClassic("104 reset micOff", force: true) }
             }
         }
     }
@@ -585,7 +591,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self.recovAdd("99 reset senza deattivare (altro audio)")
             }
             if self.micOff {
-                try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try? s.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
             } else {
                 try? s.setCategory(.playAndRecord, mode: .default,
                                     options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
@@ -594,7 +601,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             self.engine?.stop()
             self.engine = nil
             self.startSilent()
-            if !self.micOff { self.attemptRecovery("reset") }
+            if self.micOff {
+                self.audioQ.async { self.startClassic("99 reset micOff", force: true) }
+            } else { self.attemptRecovery("reset") }
         }
     }
 
@@ -807,11 +816,14 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     // MARK: - build 95: registratore classico (AVAudioRecorder), segmenti di 90 s
     // build 122: il campionamento non e' piu' fisso a 16000: si usa quello della sessione
     // (dopo YouTube/Instagram l'hardware passa a 48000 e con 16000 record() falliva sempre).
-    private func startClassic(_ why: String) {
-        if micOff { return }
+    // build 123: force=true serve a tenere il registratore acceso anche con mic OFF (file di scarto)
+    private func startClassic(_ why: String, force: Bool = false) {
+        if micOff && !force { return }
         if let r = cr, r.isRecording { return }
         let s = AVAudioSession.sharedInstance()
-        try? s.setActive(true)
+        do { try s.setActive(true) } catch {
+            recovAdd("123 setActive ko " + fourcc(error) + " (" + why + ")")
+        }
         let hw = s.sampleRate > 0 ? s.sampleRate : 44100
         var rates: [Double] = [hw]
         for x in [44100.0, 16000.0] where abs(x - hw) > 1 { rates.append(x) }
@@ -855,6 +867,20 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         cr = nil
     }
 
+    // build 123: codici errore audio leggibili (es. 561145187 = '!rec' non puo' iniziare a registrare)
+    private func fourcc(_ e: Error) -> String {
+        let c = (e as NSError).code
+        var t = ""
+        let v = UInt32(truncatingIfNeeded: c)
+        if c > 0 && c < 0x30000000 {
+            let b = [UInt8((v >> 24) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
+            if b.allSatisfy({ $0 >= 0x20 && $0 < 0x7f }) {
+                t = " '" + (String(bytes: b, encoding: .ascii) ?? "") + "'"
+            }
+        }
+        return String(c) + t
+    }
+
     // build 113: microfono spento = si spegne SOLO il motore, senza toccare la categoria.
     // Misurato: passando a .playback l'ingresso viene rilasciato e in background iOS non lo
     // rida' piu' (availableInputs 1 ma currentRoute.inputs 0 -> motore 'what'); invece lasciando
@@ -864,7 +890,6 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         flussoSet(true)
         defer { flussoSet(false) }
         let s = AVAudioSession.sharedInstance()
-        stopClassic()
         if tapOn {
             engine?.inputNode.removeTap(onBus: 0)
             tapOn = false
@@ -877,9 +902,15 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                                options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
             try? s.setActive(true)
         }
+        // build 123: il registratore classico NON si ferma piu'. In background iOS non fa
+        // ripartire una registrazione nuova (blocco privacy Apple: errore '!rec' 561145187);
+        // tenendolo acceso l'ingresso resta armato e il mic ON da remoto lo riprende subito.
+        // Il file scritto con mic OFF e' di scarto: si cancella a ogni giro (vedi timer).
+        if cr?.isRecording != true { startClassic("micOff arma", force: true) }
         if silent?.isPlaying != true { startSilent() }
         audioActive = true
-        recovAdd("113 micOff: motore fermo, sessione " + s.category.rawValue + " (" + why + ")")
+        recovAdd("123 micOff: registratore lasciato acceso (icona arancione) "
+                  + (cr?.isRecording == true ? "OK" : "NO") + " (" + why + ")")
     }
 
     // build 113: il mic torna senza mai rilasciare l'ingresso: si riavvia il motore nella stessa
@@ -894,7 +925,6 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         flussoSet(true)
         defer { flussoSet(false) }
         let s = AVAudioSession.sharedInstance()
-        stopClassic()
         if tapOn {
             engine?.inputNode.removeTap(onBus: 0)
             tapOn = false
@@ -902,40 +932,47 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         engine?.stop()
         engine = nil
         zeroBufs = 0
-        recovAdd("121 partenza: cat=" + s.category.rawValue
+        recovAdd("123 partenza: cat=" + s.category.rawValue
                   + " inputs=" + String(s.availableInputs?.count ?? -1)
-                  + " rotta=" + String(s.currentRoute.inputs.count) + " (" + why + ")")
-        if s.category != .playAndRecord {
+                  + " rotta=" + String(s.currentRoute.inputs.count)
+                  + " cr=" + (cr?.isRecording == true ? "si" : "no") + " (" + why + ")")
+        // build 123: di norma il registratore e' rimasto acceso anche con mic OFF,
+        // quindi qui non c'e' nulla da ripartire: si butta il file di scarto e si riparte puliti
+        // (stop+start nello stesso istante: e' una continuazione, non una ripartenza).
+        var ok = (cr?.isRecording == true)
+        if ok {
+            let fu = cr?.url
+            stopClassic()
+            if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
+            startClassic(why + " dopo OFF", force: true)
+            ok = (cr?.isRecording == true)
+        }
+        if !ok {
+            // 1) prova diretta senza toccare la sessione (in background setActive puo' essere rifiutato)
+            startClassic(why, force: true)
+            ok = (cr?.isRecording == true)
+        }
+        if !ok {
+            // 2) attiva la sessione e riprova
+            do { try s.setActive(true) } catch {
+                recovAdd("123 setActive ko " + fourcc(error))
+            }
+            startClassic(why + " dopo setActive", force: true)
+            ok = (cr?.isRecording == true)
+        }
+        if !ok {
+            // 3) ultima strada: rimette la categoria playAndRecord (MAI setActive(false) in background!)
             try? s.setCategory(.playAndRecord, mode: .default,
                                options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            recovAdd("121 categoria playAndRecord")
-        }
-        do { try s.setActive(true) } catch {
-            recovAdd("121 setActive ko: " + String((error as NSError).code))
+            try? s.setActive(true)
+            startClassic(why + " dopo categoria", force: true)
+            ok = (cr?.isRecording == true)
         }
         suoniSistema()
         startSilent()
-        startClassic(why)
-        var ok = (cr?.isRecording == true)
-        if !ok {
-            // build 122: seconda prova con la sessione rifatta da zero (l'OFF puo' aver
-            // lasciato l'ingresso scollegato)
-            recovAdd("122 seconda prova: reset sessione")
-            try? s.setActive(false, options: [])
-            usleep(300_000)
-            try? s.setCategory(.playAndRecord, mode: .default,
-                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            do { try s.setActive(true) } catch {
-                recovAdd("122 setActive ko: " + String((error as NSError).code))
-            }
-            suoniSistema()
-            startSilent()
-            startClassic(why + " prova2")
-            ok = (cr?.isRecording == true)
-        }
         if ok { ritentaON = 0 }
         ultimoResetDuro = Date()
-        recovAdd("122 esito: " + (ok ? "OK" : "NO")
+        recovAdd("123 esito: " + (ok ? "OK" : "NO")
                   + " fmt=" + String(Int(s.sampleRate)) + "/" + String(s.inputNumberOfChannels)
                   + " cat=" + s.category.rawValue + " rotta=" + String(s.currentRoute.inputs.count))
         if !ok && !micOff {
@@ -946,7 +983,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     self.tornaMicrofono("ritento " + String(self.ritentaON))
                 }
             } else {
-                recovAdd("121 tentativi finiti")
+                recovAdd("123 tentativi finiti")
             }
         }
     }
