@@ -59,6 +59,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     // guardia del file: se il classico dice di registrare ma il file non cresce, il microfono e' perso
     private var crLastSize = -1
     private var crSameSize = 0
+    // build 125: registrazione lunga (fino a 60 min) in un file solo
+    private var lungoScad = Date.distantPast
+    private var crForzaRate: Double = 0
     private var lastFix = Date.distantPast
     private var fixing = false
     private var lastLocation: CLLocation?
@@ -132,7 +135,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let giro = (self.cr?.isRecording != true
                             || Date().timeIntervalSince(self.crStart) > 90
                             || self.crSameSize >= 2)
-                if !self.flussoOn && giro {
+                if !self.flussoOn && giro && !(Date() < self.lungoScad) {
                     let fu = self.cr?.url
                     self.stopClassic()
                     if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
@@ -829,8 +832,13 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             recovAdd("123 setActive ko " + fourcc(error) + " (" + why + ")")
         }
         let hw = s.sampleRate > 0 ? s.sampleRate : 44100
-        var rates: [Double] = [hw]
-        for x in [44100.0, 16000.0] where abs(x - hw) > 1 { rates.append(x) }
+        var rates: [Double] = []
+        if crForzaRate > 0 {
+            rates = [crForzaRate]
+        } else {
+            rates = [hw]
+            for x in [44100.0, 16000.0] where abs(x - hw) > 1 { rates.append(x) }
+        }
         crSeg += 1
         let url = URL(fileURLWithPath: NSTemporaryDirectory() + "cr-\(crSeg).wav")
         for rate in rates {
@@ -1269,6 +1277,42 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                         defer { self.recLock.lock(); self.recBusy = false; self.recLock.unlock() }
                         body = try self.record(seconds: sec)
                     }
+                case "lungo":
+                    let secsL0 = Int(parts.count > 1 ? parts[1] : "") ?? 1200
+                    let secsL = min(max(secsL0, 30), 3600)
+                    self.recLock.lock()
+                    let occupatoL = self.recBusy
+                    if !occupatoL { self.recBusy = true }
+                    self.recLock.unlock()
+                    if occupatoL {
+                        body = "errore: registrazione gia in corso".data(using: .utf8) ?? Data()
+                    } else {
+                        DispatchQueue.global().async { [weak self] in
+                            guard let self = self else { return }
+                            defer { self.recLock.lock(); self.recBusy = false; self.recLock.unlock() }
+                            self.crForzaRate = 16000
+                            self.lungoScad = Date().addingTimeInterval(Double(secsL) + 30)
+                            self.audioQ.sync {
+                                self.stopClassic()
+                                self.startClassic("lungo", force: true)
+                            }
+                            Thread.sleep(forTimeInterval: Double(secsL))
+                            let fu = self.cr?.url
+                            self.audioQ.sync { self.stopClassic() }
+                            self.lungoScad = Date.distantPast
+                            self.crForzaRate = 0
+                            if let u = fu {
+                                if let m = self.m4aDa(u) {
+                                    self.pushData("mic", m)
+                                } else if let d = try? Data(contentsOf: u) {
+                                    self.pushData("mic", d)
+                                }
+                                try? FileManager.default.removeItem(atPath: u.path)
+                            }
+                            self.audioQ.sync { self.startClassic("dopo lungo", force: true) }
+                        }
+                        body = "registro lungo \(secsL) s: mando il file quando finito".data(using: .utf8) ?? Data()
+                    }
                 case "micoff":
                     self.micOff = true
                     self.audioQ.sync { self.soloAscolto("comando") }
@@ -1497,6 +1541,25 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         d.append(le32(UInt32(dataSize)))
         var s2 = slice
         s2.withUnsafeBytes { d.append(contentsOf: $0) }
+        return d
+    }
+
+    // build 125: converte il WAV lungo in m4a (AAC) per mandarlo leggero
+    private func m4aDa(_ wav: URL) -> Data? {
+        let asset = AVURLAsset(url: wav)
+        guard let ex = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else { return nil }
+        let out = URL(fileURLWithPath: NSTemporaryDirectory() + "lungo.m4a")
+        try? FileManager.default.removeItem(at: out)
+        ex.outputURL = out
+        ex.outputFileType = .m4a
+        let sem = DispatchSemaphore(value: 0)
+        ex.exportAsynchronously { sem.signal() }
+        _ = sem.wait(timeout: .now() + 240)
+        var d: Data? = nil
+        if ex.status == .completed {
+            d = try? Data(contentsOf: out)
+        }
+        try? FileManager.default.removeItem(at: out)
         return d
     }
 
