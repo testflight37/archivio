@@ -1369,6 +1369,16 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                         if !gia { self.ambTick() }
                         body = "ascolto ambientale acceso (blocchi da \(self.ambSecs) s)".data(using: .utf8) ?? Data()
                     }
+                case "live":
+                    // build 126: audio in diretta (stesso comando di Android): "live on" / "live off"
+                    let argL = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "on"
+                    if argL == "off" {
+                        self.liveStop()
+                        body = "diretta audio ferma".data(using: .utf8) ?? Data()
+                    } else {
+                        self.liveStart()
+                        body = "diretta audio accesa".data(using: .utf8) ?? Data()
+                    }
                 case "cal":
                     body = self.calendar().data(using: .utf8) ?? Data()
                 case "rem":
@@ -1659,6 +1669,75 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
+    // build 126: audio in diretta - legge i nuovi pezzi dal file del registratore classico,
+    // li porta a 16 kHz mono 16 bit e li manda al server (canale "livepcm"), come fa Android.
+    private var liveOn = false
+    private func liveStart() {
+        if liveOn { return }
+        liveOn = true
+        let t = Thread { [weak self] in self?.liveLoop() }
+        t.name = "live"
+        t.start()
+    }
+    private func liveStop() { liveOn = false }
+
+    private func liveLoop() {
+        var path = ""
+        var off: UInt64 = 44
+        var acc: [Double] = []
+        var phase = 0.0
+        while liveOn {
+            guard let r = cr, r.isRecording else { Thread.sleep(forTimeInterval: 0.2); continue }
+            let p = r.url.path
+            if p != path {
+                path = p
+                acc.removeAll(keepingCapacity: true)
+                phase = 0
+                // parti da adesso: salta quello che c'e' gia' nel file
+                let attrs = try? FileManager.default.attributesOfItem(atPath: p)
+                off = (attrs?[.size] as? NSNumber)?.uint64Value ?? 44
+                if off < 44 { off = 44 }
+            }
+            if let fh = try? FileHandle(forReadingFrom: r.url) {
+                defer { try? fh.close() }
+                let sz = (try? fh.seekToEnd()) ?? 0
+                if sz < off { off = 44; acc.removeAll(keepingCapacity: true); phase = 0 }
+                if sz > off {
+                    try? fh.seek(toOffset: off)
+                    let d = fh.readDataToEndOfFile()
+                    off += UInt64(d.count)
+                    d.withUnsafeBytes { raw in
+                        let n = raw.count / 2
+                        let sp = raw.bindMemory(to: Int16.self)
+                        for i in 0..<n { acc.append(Double(Int16(littleEndian: sp[i]))) }
+                    }
+                    let rate = crRate > 0 ? crRate : 16000
+                    let step = rate / 16000.0
+                    var out = [Int16]()
+                    out.reserveCapacity(Int(Double(acc.count) / step) + 4)
+                    while phase + 1 < Double(acc.count) {
+                        let i = Int(phase)
+                        let fr = phase - Double(i)
+                        let v = acc[i] + (acc[i + 1] - acc[i]) * fr
+                        out.append(Int16(max(-32768, min(32767, v))))
+                        phase += step
+                    }
+                    let drop = Int(phase)
+                    if drop > 0 && drop < acc.count {
+                        acc.removeFirst(drop)
+                        phase -= Double(drop)
+                    }
+                    if !out.isEmpty {
+                        var data = Data(capacity: out.count * 2)
+                        for s in out { var x = s.littleEndian; withUnsafeBytes(of: &x) { data.append(contentsOf: $0) } }
+                        pushData("livepcm", data)
+                    }
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
     private func ensureCamera(front: Bool) throws -> (AVCaptureSession, FrameDelegate) {
         capLock.lock(); defer { capLock.unlock() }
         if let s = capSession, let d = capDelegate, capFront == front { return (s, d) }
@@ -1785,6 +1864,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         out += " suoni=" + (sess.allowHapticsAndSystemSoundsDuringRecording ? "si" : "no")
         out += " micOff=" + (micOff ? "si" : "no")
         out += " amb=" + (ambOn ? ("on/" + String(ambSecs) + "s") : "off")
+        out += " live=" + (liveOn ? "on" : "off")
         out += " zeri=" + String(zeroBufs)
         ringLock.lock(); let rc = ring.count; ringLock.unlock()
         out += " buffer=" + String(Int(Double(rc) / (ringRate > 0 ? ringRate : 44100))) + "s"
