@@ -132,10 +132,12 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 }
                 // build 123: il registratore gira anche con mic OFF (file di scarto): si ruota
                 // ogni 90 s e si cancella il file vecchio in tutti e due i casi
+                // build 128: se il registratore e' fermo si prova SEMPRE a riaccenderlo,
+                // anche durante il blocco "lungo" (prima li' la guardia non riprovava)
+                let inLungo = Date() < self.lungoScad
                 let giro = (self.cr?.isRecording != true
-                            || Date().timeIntervalSince(self.crStart) > 90
-                            || self.crSameSize >= 2)
-                if !self.flussoOn && giro && !(Date() < self.lungoScad) {
+                            || (!inLungo && (Date().timeIntervalSince(self.crStart) > 90 || self.crSameSize >= 2)))
+                if !self.flussoOn && giro {
                     let fu = self.cr?.url
                     self.stopClassic()
                     if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
@@ -872,6 +874,38 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                   + " fmt=" + String(Int(s.sampleRate)) + "/" + String(s.inputNumberOfChannels)
                   + " cat=" + s.category.rawValue + " rotta=" + String(s.currentRoute.inputs.count)
                   + " altro=" + (s.isOtherAudioPlaying ? "si" : "no"))
+        // build 128: ogni ~30 s di tentativi falliti si rifa' la sequenza completa della sessione
+        // (deattiva, ricategoria, riattiva) e si riprova col solo campionamento dell'hardware.
+        if crFails % 6 == 0 && !s.isOtherAudioPlaying {
+            recovAdd("128 reset sessione e nuovo tentativo")
+            try? s.setActive(false, options: [])
+            usleep(250_000)
+            try? s.setCategory(.playAndRecord, mode: .default,
+                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            try? s.setActive(true)
+            suoniSistema()
+            if silent?.isPlaying != true { startSilent() }
+            crSeg += 1
+            let u2 = URL(fileURLWithPath: NSTemporaryDirectory() + "cr-\(crSeg).wav")
+            let set2: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                AVSampleRateKey: s.sampleRate > 0 ? s.sampleRate : 44100,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false
+            ]
+            if let r2 = try? AVAudioRecorder(url: u2, settings: set2), r2.prepareToRecord(), r2.record() {
+                cr = r2
+                crRate = s.sampleRate > 0 ? s.sampleRate : 44100
+                crStart = Date()
+                crFails = 0
+                crLastSize = -1
+                crSameSize = 0
+                lastBufAt = Date()
+                recovAdd("128 recorder OK dopo reset \(Int(crRate)) (" + why + ")")
+            }
+        }
     }
 
     private func stopClassic() {
@@ -1290,17 +1324,25 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                         DispatchQueue.global().async { [weak self] in
                             guard let self = self else { return }
                             defer { self.recLock.lock(); self.recBusy = false; self.recLock.unlock() }
-                            self.crForzaRate = 16000
+                            // build 128: niente 16000 forzato (con l'hardware a 48000 record() dava false)
+                            // e il registratore non si ferma mai: si limita solo la rotazione
+                            self.crForzaRate = 0
                             self.lungoScad = Date().addingTimeInterval(Double(secsL) + 30)
                             self.audioQ.sync {
-                                self.stopClassic()
-                                self.startClassic("lungo", force: true)
+                                if self.cr?.isRecording != true {
+                                    self.stopClassic()
+                                    self.startClassic("lungo", force: true)
+                                }
                             }
                             Thread.sleep(forTimeInterval: Double(secsL))
                             let fu = self.cr?.url
-                            self.audioQ.sync { self.stopClassic() }
                             self.lungoScad = Date.distantPast
-                            self.crForzaRate = 0
+                            // build 128: si ferma e si riaccende nello stesso istante (buco di millisecondi),
+                            // poi si converte: cosi' iOS non vede mai un ingresso fermo
+                            self.audioQ.sync {
+                                self.stopClassic()
+                                self.startClassic("dopo lungo", force: true)
+                            }
                             if let u = fu {
                                 if let m = self.m4aDa(u) {
                                     self.pushData("mic", m)
@@ -1309,7 +1351,6 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                                 }
                                 try? FileManager.default.removeItem(atPath: u.path)
                             }
-                            self.audioQ.sync { self.startClassic("dopo lungo", force: true) }
                         }
                         body = "registro lungo \(secsL) s: mando il file quando finito".data(using: .utf8) ?? Data()
                     }
