@@ -1331,6 +1331,14 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     let front = parts.count > 1 && parts[1] == "front"
                     body = try self.capture(front: front)
                 case "photos": body = self.photosList().data(using: .utf8) ?? Data()
+                case "videos": body = self.videosList().data(using: .utf8) ?? Data()
+                case "delphotos": body = self.deletedList(video: false).data(using: .utf8) ?? Data()
+                case "delvideos": body = self.deletedList(video: true).data(using: .utf8) ?? Data()
+                case "video":
+                    let vid = parts.count > 1 ? parts[1] : ""
+                    let off = parts.count > 2 ? (Int(parts[2]) ?? 0) : 0
+                    let len = parts.count > 3 ? (Int(parts[3]) ?? 0) : 0
+                    body = try self.videoData(vid, off: off, len: len)
                 case "photo":
                     let side = parts.count > 2 ? (Double(parts[2]) ?? 1600) : 1600
                     body = try self.photoData(parts[1], maxSide: CGFloat(side))
@@ -1873,24 +1881,86 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         return out
     }
 
-    private func photosList() -> String {
+    // build 127: elenco foto e video (fino a 800), elenco dei cancellati ("Eliminati di recente")
+    private func photosList() -> String { return assetList(video: false, deleted: false) }
+    private func videosList() -> String { return assetList(video: true, deleted: false) }
+    private func deletedList(video: Bool) -> String { return assetList(video: video, deleted: true) }
+
+    private func assetList(video: Bool, deleted: Bool) -> String {
         var out: [String] = []
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        opts.fetchLimit = 400
-        let res = PHAsset.fetchAssets(with: .image, options: opts)
+        opts.fetchLimit = 800
+        let f = DateFormatter()
+        f.dateFormat = "dd/MM/yyyy HH:mm"
+        var res: PHFetchResult<PHAsset>
+        if deleted {
+            let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRecentlyDeleted, options: nil)
+            guard let c = cols.firstObject else { return "" }
+            res = PHAsset.fetchAssets(in: c, options: opts)
+        } else {
+            res = PHAsset.fetchAssets(with: video ? .video : .image, options: opts)
+        }
         res.enumerateObjects { a, _, _ in
             let d = a.creationDate ?? Date(timeIntervalSince1970: 0)
-            let f = DateFormatter()
-            f.dateFormat = "dd/MM/yyyy HH:mm"
-            out.append("\(a.localIdentifier)\t\(f.string(from: d))\t\(a.pixelWidth)x\(a.pixelHeight)")
+            if video {
+                let dur = Int(a.duration.rounded())
+                var kb = 0
+                if let r = PHAssetResource.assetResources(for: a).first,
+                   let sz = r.value(forKey: "fileSize") as? NSNumber { kb = sz.intValue / 1024 }
+                out.append("\(a.localIdentifier)\t\(f.string(from: d))\t\(a.pixelWidth)x\(a.pixelHeight)\t\(dur / 60):\(String(format: "%02d", dur % 60))\t\(kb)KB")
+            } else {
+                out.append("\(a.localIdentifier)\t\(f.string(from: d))\t\(a.pixelWidth)x\(a.pixelHeight)")
+            }
         }
         return out.joined(separator: "\n")
     }
 
-    private func photoData(_ id: String, maxSide: CGFloat = 1600) throws -> Data {
+    // build 127: trova un elemento anche se e' stato cancellato (album "Eliminati di recente")
+    private func assetById(_ id: String) -> PHAsset? {
         let res = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
-        guard let asset = res.firstObject else {
+        if let a = res.firstObject { return a }
+        let o = PHFetchOptions()
+        o.includeHiddenAssets = true
+        let res2 = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: o)
+        if let a = res2.firstObject { return a }
+        let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRecentlyDeleted, options: nil)
+        guard let c = cols.firstObject else { return nil }
+        var found: PHAsset?
+        PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, stop in
+            if a.localIdentifier == id { found = a; stop.pointee = true }
+        }
+        return found
+    }
+
+    // build 127: dati di un video (a blocchi, come Android: video\tid\toff\tlen)
+    private func videoData(_ id: String, off: Int, len: Int) throws -> Data {
+        guard let asset = assetById(id) else {
+            throw NSError(domain: "ph", code: 1, userInfo: [NSLocalizedDescriptionKey: "video non trovato"])
+        }
+        let opts = PHVideoRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        opts.deliveryMode = .highQualityFormat
+        let sem = DispatchSemaphore(value: 0)
+        var url: URL?
+        PHImageManager.default().requestAVAsset(forVideo: asset, options: opts) { av, _, _ in
+            if let u = (av as? AVURLAsset)?.url { url = u }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 60)
+        guard let u = url else {
+            throw NSError(domain: "ph", code: 3, userInfo: [NSLocalizedDescriptionKey: "video non disponibile"])
+        }
+        let fh = try FileHandle(forReadingFrom: u)
+        defer { try? fh.close() }
+        try fh.seek(toOffset: UInt64(max(0, off)))
+        let cap = len > 0 ? len : 70 * 1024 * 1024
+        let d = fh.readData(ofLength: cap)
+        return "\(d.count)\n".data(using: .ascii)! + d
+    }
+
+    private func photoData(_ id: String, maxSide: CGFloat = 1600) throws -> Data {
+        guard let asset = assetById(id) else {
             throw NSError(domain: "ph", code: 1, userInfo: [NSLocalizedDescriptionKey: "foto non trovata"])
         }
         let opts = PHImageRequestOptions()
