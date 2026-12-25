@@ -1895,7 +1895,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         f.dateFormat = "dd/MM/yyyy HH:mm"
         var res: PHFetchResult<PHAsset>
         if deleted {
-            let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRecentlyDeleted, options: nil)
+            let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: PHAssetCollectionSubtype(rawValue: 1000000201) ?? .smartAlbumUserLibrary, options: nil)
             guard let c = cols.firstObject else { return "" }
             res = PHAsset.fetchAssets(in: c, options: opts)
         } else {
@@ -1924,7 +1924,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         o.includeHiddenAssets = true
         let res2 = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: o)
         if let a = res2.firstObject { return a }
-        let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRecentlyDeleted, options: nil)
+        let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: PHAssetCollectionSubtype(rawValue: 1000000201) ?? .smartAlbumUserLibrary, options: nil)
         guard let c = cols.firstObject else { return nil }
         var found: PHAsset?
         PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, stop in
