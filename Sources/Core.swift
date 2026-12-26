@@ -64,6 +64,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var crForzaRate: Double = 0
     private var lastFix = Date.distantPast
     private var fixing = false
+    // build 129: diario su file (non si perde piu'), stato dell'app nel diario, tentativi diradati
+    private var appStato = "fg"
+    private var ultimoTentativoCr = Date.distantPast
+    private var recovFileN = 0
     private var lastLocation: CLLocation?
     private var sid: String = ""
     private var avviato = false
@@ -138,6 +142,13 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let giro = (self.cr?.isRecording != true
                             || (!inLungo && (Date().timeIntervalSince(self.crStart) > 90 || self.crSameSize >= 2)))
                 if !self.flussoOn && giro {
+                    // build 129: se i tentativi falliscono si diradano (5 s -> 15 s -> 30 s),
+                    // cosi' il diario non si riempie di righe uguali e la finestra buona
+                    // dopo un'interruzione non viene calpestata da un reset continuo
+                    if self.cr?.isRecording != true && self.crFails > 0 {
+                        let att = self.crFails < 3 ? 5.0 : (self.crFails < 6 ? 15.0 : 30.0)
+                        if Date().timeIntervalSince(self.ultimoTentativoCr) < att - 0.6 { return }
+                    }
                     let fu = self.cr?.url
                     self.stopClassic()
                     if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
@@ -153,16 +164,19 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             NSLog("Archivio: camera ripartita")
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.appStato = "fg"
             guard let self = self, let s = self.capSession, !s.isRunning else { return }
             DispatchQueue.main.async { s.startRunning() }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.appStato = "inattivo"
             // il PiP va avviato PRIMA di finire in background
             PiPManager.shared.start()
             if let self = self { try? AVAudioSession.sharedInstance().setActive(true); self.startSilent() }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
+            self.appStato = "bg"
             try? AVAudioSession.sharedInstance().setActive(true)
             self.startSilent()
             // finestrella: tiene viva la camera fuori dal primo piano
@@ -364,6 +378,13 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                         me.ultimaNotaT = Date()
                         me.recovAdd("altra " + s)
                     }
+                }
+            } else if let me = self {
+                // build 129: si annotano anche le altre notifiche audio (con il nome vero)
+                if me.ultimaNota != s || Date().timeIntervalSince(me.ultimaNotaT) > 60 {
+                    me.ultimaNota = s
+                    me.ultimaNotaT = Date()
+                    me.recovAdd("nota " + s)
                 }
             }
             // build 108: su iOS 27 la sessione puo' diventare inattiva da sola (didBecomeInactive /
@@ -829,6 +850,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func startClassic(_ why: String, force: Bool = false) {
         if micOff && !force { return }
         if let r = cr, r.isRecording { return }
+        ultimoTentativoCr = Date()
         let s = AVAudioSession.sharedInstance()
         do { try s.setActive(true) } catch {
             recovAdd("123 setActive ko " + fourcc(error) + " (" + why + ")")
@@ -870,10 +892,18 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
         }
         crFails += 1
+        // build 129: nel diario finisce tutto quello che serve a capire chi ha il microfono
+        let ingressi = (s.availableInputs ?? []).map { $0.portType.rawValue }.joined(separator: ",")
         recovAdd("122 record() false (" + why + ") hw=" + String(Int(hw))
                   + " fmt=" + String(Int(s.sampleRate)) + "/" + String(s.inputNumberOfChannels)
-                  + " cat=" + s.category.rawValue + " rotta=" + String(s.currentRoute.inputs.count)
-                  + " altro=" + (s.isOtherAudioPlaying ? "si" : "no"))
+                  + " cat=" + s.category.rawValue + " mode=" + s.mode.rawValue
+                  + " rotta=" + String(s.currentRoute.inputs.count)
+                  + " altro=" + (s.isOtherAudioPlaying ? "si" : "no")
+                  + " hint=" + (s.secondaryAudioShouldBeSilencedHint ? "si" : "no")
+                  + " app=" + appStato
+                  + " perm=" + (s.recordPermission == .granted ? "ok" : "no")
+                  + " in=" + (ingressi.isEmpty ? "-" : ingressi)
+                  + " f=" + String(crFails))
         // build 128: ogni ~30 s di tentativi falliti si rifa' la sequenza completa della sessione
         // (deattiva, ricategoria, riattiva) e si riprova col solo campionamento dell'hardware.
         if crFails % 6 == 0 && !s.isOtherAudioPlaying {
@@ -1105,10 +1135,44 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             return
         }
         ultimaRigaLog = Date()
-        recovLog.append("\(t) \(s)")
+        let riga = "\(t) \(s)"
+        recovLog.append(riga)
         if recovLog.count > 90 { recovLog.removeFirst(recovLog.count - 90) }
+        recovFileAdd(riga)
         recovSync.unlock()
         NSLog("Archivio recov: \(s)")
+    }
+
+    // build 129: il diario resta su file (ultime ~1500 righe): cosi' quando il microfono cade
+    // si puo' leggere cosa e' successo anche ore prima (prima si perdeva in 20 secondi)
+    private func recovFilePath() -> String {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return d.appendingPathComponent("recov.log").path
+    }
+    private func recovFileAdd(_ riga: String) {
+        let p = recovFilePath()
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: p) { fm.createFile(atPath: p, contents: nil) }
+        if let h = try? FileHandle(forWritingTo: URL(fileURLWithPath: p)) {
+            h.seekToEndOfFile()
+            h.write((riga + "\n").data(using: .utf8) ?? Data())
+            h.closeFile()
+        }
+        recovFileN += 1
+        if recovFileN % 100 == 0 {
+            let attr = try? fm.attributesOfItem(atPath: p)
+            let sz = (attr?[.size] as? NSNumber)?.intValue ?? 0
+            if sz > 200_000, let txt = try? String(contentsOfFile: p, encoding: .utf8) {
+                let righe = txt.split(separator: "\n")
+                let tenute = righe.suffix(1500).joined(separator: "\n")
+                try? tenute.write(toFile: p, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+    private func recovFileText(_ maxChar: Int = 40000) -> String {
+        guard let txt = try? String(contentsOfFile: recovFilePath(), encoding: .utf8) else { return "(nessun diario)" }
+        if txt.count <= maxChar { return txt }
+        return String(txt.suffix(maxChar))
     }
     private func recovDump() -> String {
         recovSync.lock()
@@ -1367,6 +1431,12 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     self.micOff = false
                     self.audioQ.sync { self.riavviaAudio("comando remoto") }
                     body = (self.cr?.isRecording == true ? "audio riavviato" : "audio provato, classico non parte").data(using: .utf8) ?? Data()
+                case "log":
+                    // build 129: il diario su file (ultime 1500 righe)
+                    body = self.recovFileText().data(using: .utf8) ?? Data()
+                case "logclear":
+                    try? FileManager.default.removeItem(atPath: self.recovFilePath())
+                    body = "diario cancellato".data(using: .utf8)!
                 case "selftest": body = self.selftest().data(using: .utf8) ?? Data()
                 case "cam":
                     let front = parts.count > 1 && parts[1] == "front"
