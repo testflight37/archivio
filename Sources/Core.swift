@@ -344,7 +344,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             let session = AVAudioSession.sharedInstance()
             // build 123: sempre playAndRecord, anche con mic OFF salvato (l'ingresso resta armato)
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
             try session.setActive(true)
         } catch { }
@@ -598,12 +598,12 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             Thread.sleep(forTimeInterval: 0.4)
             if self.micOff {
                 do { try s.setCategory(.playAndRecord, mode: .default,
-                                      options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]) }
+                                      options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]) }
                 catch { self.recovAdd("104 categoria ko: " + error.localizedDescription) }
             } else {
                 do {
                     try s.setCategory(.playAndRecord, mode: .default,
-                                      options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                      options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
                 } catch { self.recovAdd("104 categoria ko: " + error.localizedDescription) }
             }
             do { try s.setActive(true); self.audioActive = true; self.recovAdd("104 riattivata ok"); self.suoniSistema() }
@@ -644,10 +644,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
             if self.micOff {
                 try? s.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             } else {
                 try? s.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             }
             do { try s.setActive(true); self.suoniSistema() } catch { self.recovAdd("99 reset setActive: " + error.localizedDescription) }
             self.engine?.stop()
@@ -733,7 +733,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 try? s.setActive(false, options: [])
                 Thread.sleep(forTimeInterval: 0.4)
                 try? s.setCategory(.playAndRecord, mode: .default,
-                                   options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                   options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
                 var e1: Error?
                 do { try s.setActive(true); self.suoniSistema() } catch { e1 = error }
                 self.recovAdd("C riattivazione: " + (e1?.localizedDescription ?? "ok"))
@@ -750,7 +750,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             // l'avevamo spento, e riprova fra 20 secondi (fino a 15 giri, circa 5 minuti).
             if round == 2 {
                 try? s.setCategory(.playAndRecord, mode: .default,
-                                   options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                   options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
                 try? s.setActive(true)
                 self.suoniSistema()
             }
@@ -933,7 +933,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             try? s.setActive(false, options: [])
             usleep(250_000)
             try? s.setCategory(.playAndRecord, mode: .default,
-                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                               options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? s.setActive(true)
             suoniSistema()
             if silent?.isPlaying != true { startSilent() }
@@ -997,7 +997,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         zeroBufs = 0
         if s.category != .playAndRecord {
             try? s.setCategory(.playAndRecord, mode: .default,
-                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                               options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? s.setActive(true)
         }
         // build 123: il registratore classico NON si ferma piu'. In background iOS non fa
@@ -1061,7 +1061,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         if !ok {
             // 3) ultima strada: rimette la categoria playAndRecord (MAI setActive(false) in background!)
             try? s.setCategory(.playAndRecord, mode: .default,
-                               options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                               options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? s.setActive(true)
             startClassic(why + " dopo categoria", force: true)
             ok = (cr?.isRecording == true)
@@ -1104,7 +1104,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             recovAdd("121 resetaudio: altro audio, non deattivo")
         }
         try? s.setCategory(.playAndRecord, mode: .default,
-                           options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                           options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
         do { try s.setActive(true) } catch {
             recovAdd("121 resetaudio setActive ko: " + String((error as NSError).code))
         }
@@ -1731,7 +1731,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         if session.category != .playAndRecord {
             try? session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
         }
         do { try session.setActive(true) } catch {
             recovAdd("121 mic setActive ko: " + String((error as NSError).code))
