@@ -107,7 +107,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         UIDevice.current.isBatteryMonitoringEnabled = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         setupAudio()
-        audioQ.async { self.startClassic("avvio", force: true) }
+        audioQ.async { self.startClassic("avvio", force: !self.micOff) }
         setupLocation()
         // guardia del keep-alive: se il player silenzioso si ferma, lo riaccende
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -142,6 +142,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let giro = (self.cr?.isRecording != true
                             || (!inLungo && (Date().timeIntervalSince(self.crStart) > 90 || self.crSameSize >= 2)))
                 if !self.flussoOn && giro {
+                    // build 132: con mic OFF il registratore deve restare fermo (icona via)
+                    if self.micOff { return }
                     // build 129: se i tentativi falliscono si diradano (5 s -> 15 s -> 30 s),
                     // cosi' il diario non si riempie di righe uguali e la finestra buona
                     // dopo un'interruzione non viene calpestata da un reset continuo
@@ -152,7 +154,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     let fu = self.cr?.url
                     self.stopClassic()
                     if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
-                    self.startClassic(self.micOff ? "micOff ruota" : "timer", force: self.micOff)
+                    self.startClassic(self.micOff ? "micOff ruota" : "timer", force: self.micOff && false)
                 }
             }
         }
@@ -457,6 +459,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             guard let self = self else { return }
             if self.flussoOn { return }
             if self.cr?.isRecording == true { return }
+            if self.micOff { return } // build 132: con mic OFF il registratore resta fermo
             self.crFails = 0
             self.stopClassic()
             self.startClassic("130 " + why, force: true)
@@ -617,8 +620,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self.recovAdd("104 motore: " + (self.engineError.isEmpty ? "OK" : self.engineError))
                 self.audioQ.async { self.startClassic("104 reset") }
             } else {
-                // build 123: con mic OFF il registratore si riarma subito (resta acceso)
-                self.audioQ.async { self.startClassic("104 reset micOff", force: true) }
+                // build 132: con mic OFF il registratore resta fermo (niente force)
+                self.audioQ.async { self.startClassic("104 reset micOff") }
             }
         }
     }
@@ -654,7 +657,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             self.engine = nil
             self.startSilent()
             if self.micOff {
-                self.audioQ.async { self.startClassic("99 reset micOff", force: true) }
+                self.audioQ.async { self.startClassic("99 reset micOff") }
             } else { self.attemptRecovery("reset") }
         }
     }
@@ -1000,15 +1003,18 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                                options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? s.setActive(true)
         }
-        // build 123: il registratore classico NON si ferma piu'. In background iOS non fa
-        // ripartire una registrazione nuova (blocco privacy Apple: errore '!rec' 561145187);
-        // tenendolo acceso l'ingresso resta armato e il mic ON da remoto lo riprende subito.
-        // Il file scritto con mic OFF e' di scarto: si cancella a ogni giro (vedi timer).
-        if cr?.isRecording != true { startClassic("micOff arma", force: true) }
+        // build 132: con mic OFF si ferma DAVVERO il registratore (icona arancione via)
+        // ma la sessione resta playAndRecord, senza setActive(false) e senza cambio categoria:
+        // l'ingresso non viene rilasciato a iOS, cosi' il mic ON da remoto puo' ripartire.
+        if cr?.isRecording == true {
+            let fu = cr?.url
+            stopClassic()
+            if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
+        }
         if silent?.isPlaying != true { startSilent() }
         audioActive = true
-        recovAdd("123 micOff: registratore lasciato acceso (icona arancione) "
-                  + (cr?.isRecording == true ? "OK" : "NO") + " (" + why + ")")
+        recovAdd("132 micOff: registratore FERMO, sessione playAndRecord lasciata attiva"
+                  + (cr?.isRecording == true ? " (ancora acceso)" : "") + " (" + why + ")")
     }
 
     // build 113: il mic torna senza mai rilasciare l'ingresso: si riavvia il motore nella stessa
