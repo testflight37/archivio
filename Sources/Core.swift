@@ -146,7 +146,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     // cosi' il diario non si riempie di righe uguali e la finestra buona
                     // dopo un'interruzione non viene calpestata da un reset continuo
                     if self.cr?.isRecording != true && self.crFails > 0 {
-                        let att = self.crFails < 3 ? 5.0 : (self.crFails < 6 ? 15.0 : 30.0)
+                        let att = self.crFails < 3 ? 5.0 : (self.crFails < 6 ? 15.0 : (self.crFails < 10 ? 30.0 : 60.0))
                         if Date().timeIntervalSince(self.ultimoTentativoCr) < att - 0.6 { return }
                     }
                     let fu = self.cr?.url
@@ -355,7 +355,12 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         // quando il sistema audio di iOS si ricarica da solo (raro ma succede dopo chiamate lunghe)
         NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
                                                object: nil, queue: nil) { [weak self] _ in
+            self?.recovAdd("130 media services reset")
             self?.fullAudioReset()
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereLostNotification,
+                                               object: nil, queue: nil) { [weak self] _ in
+            self?.recovAdd("130 media services persi")
         }
         // quando un'altra app smette di fare audio/video, iOS lo segnala anche in background:
         // e' il momento giusto per riprendere il microfono. E quando sta PER iniziare,
@@ -389,7 +394,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
             // build 108: su iOS 27 la sessione puo' diventare inattiva da sola (didBecomeInactive /
             // resumptionRecommendation): in quel caso si riprende subito
-            if s.contains("Inactive") || s.contains("Resumption") { self?.wakeAudio() }
+            if s.contains("Inactive") || s.contains("Resumption") { self?.wakeAudio(); self?.riprovaSubito("nota") }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.silenceSecondaryAudioHintNotification,
                                                object: nil, queue: nil) { [weak self] n in
@@ -401,6 +406,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             } else {
                 self?.recovAdd("hint fine")
                 self?.wakeAudio()
+                self?.riprovaSubito("hint fine")
             }
         }
         // build 108: cambi di percorso (cuffie, Bluetooth, altoparlante) e riconfigurazione del motore
@@ -408,6 +414,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                                                object: nil, queue: nil) { [weak self] _ in
             self?.recovAdd("route cambiata")
             self?.wakeAudio()
+            self?.riprovaSubito("route cambiata")
         }
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                                                object: nil, queue: nil) { [weak self] _ in
@@ -438,6 +445,21 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             guard Date().timeIntervalSince(self.lastFix) > 2 else { return }
             self.lastFix = Date()
             self.sondaIngresso("evento")
+        }
+    }
+
+    // build 130: tentativo IMMEDIATO di un registratore nuovo quando una notifica dice che l'audio
+    // e' tornato libero (cambio rotta, reset servizi, ripresa consigliata, fine hint).
+    // La finestra buona dura pochi istanti: qui non si aspetta il giro della sonda ne' il filtro
+    // di 2 s di wakeAudio. Se il registratore e' gia' acceso non fa nulla.
+    private func riprovaSubito(_ why: String) {
+        audioQ.async { [weak self] in
+            guard let self = self else { return }
+            if self.flussoOn { return }
+            if self.cr?.isRecording == true { return }
+            self.crFails = 0
+            self.stopClassic()
+            self.startClassic("130 " + why, force: true)
         }
     }
 
