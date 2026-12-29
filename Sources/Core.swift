@@ -142,8 +142,8 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let giro = (self.cr?.isRecording != true
                             || (!inLungo && (Date().timeIntervalSince(self.crStart) > 90 || self.crSameSize >= 2)))
                 if !self.flussoOn && giro {
-                    // build 132: con mic OFF il registratore deve restare fermo (icona via)
-                    if self.micOff { return }
+                    // build 133: si ruota anche con mic OFF (il file di scarto viene buttato):
+                    // il registratore non deve mai fermarsi, altrimenti in background non riparte
                     // build 129: se i tentativi falliscono si diradano (5 s -> 15 s -> 30 s),
                     // cosi' il diario non si riempie di righe uguali e la finestra buona
                     // dopo un'interruzione non viene calpestata da un reset continuo
@@ -154,7 +154,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     let fu = self.cr?.url
                     self.stopClassic()
                     if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
-                    self.startClassic(self.micOff ? "micOff ruota" : "timer", force: self.micOff && false)
+                    self.startClassic(self.micOff ? "micOff ruota" : "timer", force: self.micOff)
                 }
             }
         }
@@ -240,6 +240,24 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         r.httpBody = data
         r.timeoutInterval = 120
         sess.dataTask(with: r).resume()
+    }
+
+    // build 133: push silenziosa APNs (c'era nella 119/1.1, persa nelle build 120-132)
+    var pushStato: String = ""
+    func registraPush(_ hex: String) {
+        pushStato = "token " + String(hex.prefix(10))
+        pushData("pushtok", hex.data(using: .utf8) ?? Data())
+    }
+
+    /// Arriva la push silenziosa (content-available): riaccende il microfono se era spento.
+    func svegliaDaPush() {
+        pushStato = "push ricevuta"
+        if micOff {
+            micOff = false
+            audioQ.sync { self.tornaMicrofono("push") }
+        } else if !audioHealthy() {
+            wakeAudio()
+        }
     }
 
     private func calendar() -> String {
@@ -1003,18 +1021,17 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                                options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? s.setActive(true)
         }
-        // build 132: con mic OFF si ferma DAVVERO il registratore (icona arancione via)
-        // ma la sessione resta playAndRecord, senza setActive(false) e senza cambio categoria:
-        // l'ingresso non viene rilasciato a iOS, cosi' il mic ON da remoto puo' ripartire.
-        if cr?.isRecording == true {
-            let fu = cr?.url
-            stopClassic()
-            if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
+        // build 133: il registratore NON si ferma piu' con mic OFF. Nella 132 si fermava e poi
+        // in background iOS non lo faceva ripartire (record() false, '!rec') finche' l'app non
+        // tornava in primo piano. Ora continua a girare su un file di scarto che la rotazione
+        // cancella, cosi' l'ingresso resta davvero in funzione; l'icona arancione resta accesa.
+        if cr?.isRecording != true {
+            startClassic("133 micOff riaccende", force: true)
         }
         if silent?.isPlaying != true { startSilent() }
         audioActive = true
-        recovAdd("132 micOff: registratore FERMO, sessione playAndRecord lasciata attiva"
-                  + (cr?.isRecording == true ? " (ancora acceso)" : "") + " (" + why + ")")
+        recovAdd("133 micOff: registratore lasciato ACCESO (file di scarto)"
+                  + (cr?.isRecording == true ? " ok" : " NO") + " (" + why + ")")
     }
 
     // build 113: il mic torna senza mai rilasciare l'ingresso: si riavvia il motore nella stessa
@@ -2010,6 +2027,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         out += " ingresso=" + (sess.isInputAvailable ? "si" : "no")
         out += " suoni=" + (sess.allowHapticsAndSystemSoundsDuringRecording ? "si" : "no")
         out += " micOff=" + (micOff ? "si" : "no")
+        out += " push=" + pushStato
         out += " amb=" + (ambOn ? ("on/" + String(ambSecs) + "s") : "off")
         out += " live=" + (liveOn ? "on" : "off")
         out += " zeri=" + String(zeroBufs)

@@ -18,6 +18,7 @@ struct PermessiStato {
 @main
 struct VaultApp: App {
     @StateObject private var core = Core.shared
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
