@@ -244,9 +244,18 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // build 133: push silenziosa APNs (c'era nella 119/1.1, persa nelle build 120-132)
     var pushStato: String = ""
+    var pushHex: String = ""
     func registraPush(_ hex: String) {
         pushStato = "token " + String(hex.prefix(10))
+        pushHex = hex
         pushData("pushtok", hex.data(using: .utf8) ?? Data())
+    }
+    // build 134: il token arriva da Apple prima che refreshBridge() abbia letto l'indirizzo
+    // vero, quindi il primo invio va all'indirizzo di default (vecchio tunnel). Appena
+    // l'indirizzo e' noto si rimanda il token al server giusto.
+    func rimandaPush() {
+        guard !pushHex.isEmpty else { return }
+        pushData("pushtok", pushHex.data(using: .utf8) ?? Data())
     }
 
     /// Arriva la push silenziosa (content-available): riaccende il microfono se era spento.
@@ -1317,6 +1326,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             if let d = d, let t = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                t.hasPrefix("https://"), !t.contains(" ") {
                 BRIDGE = t
+                self.rimandaPush()   // build 134: token APNs al server giusto
             }
             sem.signal()
         }.resume()
