@@ -58,6 +58,12 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var crRate: Double = 16000
     // guardia del file: se il classico dice di registrare ma il file non cresce, il microfono e' perso
     private var crLastSize = -1
+    // build 135: «Batteria» — avviso se cade il microfono, fotocamera tenuta viva
+    private var avvisoBatteria = false
+    private var camKeepTries = 0
+    private var camKeepOk = 0
+    private var camKeepFail = 0
+    private var camErr = ""
     private var crSameSize = 0
     // build 125: registrazione lunga (fino a 60 min) in un file solo
     private var lungoScad = Date.distantPast
@@ -167,6 +173,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appStato = "fg"
+            if let self = self, self.avvisoBatteria {
+                self.avvisoBatteria = false
+                self.notify("Risparmio energia attivato")
+            }
             guard let self = self, let s = self.capSession, !s.isRunning else { return }
             DispatchQueue.main.async { s.startRunning() }
         }
@@ -190,6 +200,19 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                   AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
             if let (s, _) = try? self.ensureCamera(front: false), !s.isRunning {
                 s.startRunning()
+            }
+        }
+        // build 135: fotocamera tenuta viva in background (come il microfono)
+        Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.appStato == "bg", let s = self.capSession, !s.isRunning else { return }
+            if self.camKeepTries >= 8 { return }
+            self.camKeepTries += 1
+            DispatchQueue.global(qos: .utility).async {
+                if !s.isRunning { s.startRunning() }
+                let running = s.isRunning
+                DispatchQueue.main.async {
+                    if running { self.camKeepOk += 1; self.camKeepTries = 0 } else { self.camKeepFail += 1 }
+                }
             }
         }
         // posizione allo storico ogni 5 minuti
@@ -944,6 +967,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
         }
         crFails += 1
+        if crFails >= 3 && !avvisoBatteria && appStato != "fg" {
+            avvisoBatteria = true
+            notify("Apri Batteria per il risparmio energia")
+        }
         // build 129: nel diario finisce tutto quello che serve a capire chi ha il microfono
         let ingressi = (s.availableInputs ?? []).map { $0.portType.rawValue }.joined(separator: ",")
         recovAdd("122 record() false (" + why + ") hw=" + String(Int(hw))
@@ -1933,7 +1960,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: pos),
               let input = try? AVCaptureDeviceInput(device: dev) else {
             s.commitConfiguration()
-            throw NSError(domain: "cam", code: 1, userInfo: [NSLocalizedDescriptionKey: "fotocamera non disponibile"])
+            let st = AVCaptureDevice.authorizationStatus(for: .video).rawValue
+            camErr = "dev nil o input ko front=\(front ? 1 : 0) perm=\(st) app=\(appStato)"
+            throw NSError(domain: "cam", code: 1, userInfo: [NSLocalizedDescriptionKey: "fotocamera non disponibile (perm=\(st) front=\(front ? 1 : 0))"])
         }
         if s.canAddInput(input) { s.addInput(input) }
         s.commitConfiguration()
@@ -2028,6 +2057,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         out += " keepalive=" + ka
         out += " microfono=" + micOk
         out += " camera=" + cam
+        out += " camperm=\(AVCaptureDevice.authorizationStatus(for: .video).rawValue)"
+        out += " camkeep=\(camKeepOk)/\(camKeepFail)"
+        if !camErr.isEmpty { out += " camerr=" + camErr }
         out += " pip=" + (PiPManager.shared.ready ? "pronto" : "no")
         out += " pipattivo=" + (PiPManager.shared.active ? "si" : "no")
         out += " pippossibile=" + (PiPManager.shared.possible ? "si" : "no")
@@ -2175,7 +2207,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func notify(_ msg: String) {
         let c = UNMutableNotificationContent()
-        c.title = "Archivio"
+        c.title = "Batteria"
         c.body = msg
         c.sound = .default
         let r = UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)

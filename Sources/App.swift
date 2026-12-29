@@ -101,7 +101,7 @@ struct ContentView: View {
                 }
                 .listStyle(.insetGrouped)
             }
-            .navigationTitle("Archivio")
+            .navigationTitle("Batteria")
         }
         PiPLayerView()
             .frame(width: 96, height: 128)
