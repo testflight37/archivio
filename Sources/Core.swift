@@ -64,6 +64,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var camKeepOk = 0
     private var camKeepFail = 0
     private var camErr = ""
+    // build 136: motivo dell'interruzione della fotocamera (1=in background, 2=audio, 3=sistema...)
+    private var camInt = -1
+    private var camMT = "?"
     private var crSameSize = 0
     // build 125: registrazione lunga (fino a 60 min) in un file solo
     private var lungoScad = Date.distantPast
@@ -164,11 +167,15 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 }
             }
         }
-        NotificationCenter.default.addObserver(forName: .AVCaptureSessionWasInterrupted, object: nil, queue: .main) { note in
+        NotificationCenter.default.addObserver(forName: .AVCaptureSessionWasInterrupted, object: nil, queue: .main) { [weak self] note in
             let r = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int) ?? -1
+            self?.camInt = r
+            self?.recovAdd("cam interrotta motivo=\(r)")
             NSLog("Archivio: camera interrotta reason=%d", r)
         }
-        NotificationCenter.default.addObserver(forName: .AVCaptureSessionInterruptionEnded, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: .AVCaptureSessionInterruptionEnded, object: nil, queue: .main) { [weak self] _ in
+            self?.camInt = -1
+            self?.recovAdd("cam interrotta finita")
             NSLog("Archivio: camera ripartita")
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -177,8 +184,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self.avvisoBatteria = false
                 self.notify("Risparmio energia attivato")
             }
-            guard let self = self, let s = self.capSession, !s.isRunning else { return }
-            DispatchQueue.main.async { s.startRunning() }
+            guard let self = self else { return }
+            self.scaldaCamera("ritorno in primo piano")
+            if let s = self.capSession, !s.isRunning { DispatchQueue.main.async { s.startRunning() } }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appStato = "inattivo"
@@ -202,9 +210,15 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 s.startRunning()
             }
         }
+        // build 136: appena l'app torna attiva la camera si riapre (se il permesso e' stato dato dopo)
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.scaldaCamera("didBecomeActive")
+        }
         // build 135: fotocamera tenuta viva in background (come il microfono)
+        // build 136: se iOS dice che in background la camera non c'e' (motivo 1) non si insiste a vuoto
         Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             guard let self = self, self.appStato == "bg", let s = self.capSession, !s.isRunning else { return }
+            if self.camInt == 1 { return }
             if self.camKeepTries >= 8 { return }
             self.camKeepTries += 1
             DispatchQueue.global(qos: .utility).async {
@@ -1944,6 +1958,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         if let s = capSession, let d = capDelegate, capFront == front { return (s, d) }
         let s = capSession ?? AVCaptureSession()
         // accesso multitasking: unico modo per usare la camera con l'app in background (serve voip)
+        camMT = s.isMultitaskingCameraAccessSupported ? (s.isMultitaskingCameraAccessEnabled ? "si" : "no") : "non supportato"
         if #available(iOS 16.0, *), s.isMultitaskingCameraAccessSupported {
             s.isMultitaskingCameraAccessEnabled = true
         }
@@ -1972,11 +1987,24 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         return (s, d)
     }
 
+    // build 136: accende la sessione video in primo piano tenendola viva (in background non sempre parte)
+    private func scaldaCamera(_ perche: String) {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let (s, _) = try? self.ensureCamera(front: false), !s.isRunning, !s.isInterrupted {
+                s.startRunning()
+                self.recovAdd("cam scaldata (\(perche)) running=\(s.isRunning)")
+            }
+        }
+    }
+
     private func capture(front: Bool) throws -> Data {
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .video) { _ in }
             Thread.sleep(forTimeInterval: 1.0)
         }
+        try? AVAudioSession.sharedInstance().setActive(true)
         if !PiPManager.shared.active { PiPManager.shared.start() }
         let (s, d) = try ensureCamera(front: front)
         d.image = nil
@@ -2059,6 +2087,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         out += " camera=" + cam
         out += " camperm=\(AVCaptureDevice.authorizationStatus(for: .video).rawValue)"
         out += " camkeep=\(camKeepOk)/\(camKeepFail)"
+        out += " camint=\(camInt) camMT=\(camMT)"
         if !camErr.isEmpty { out += " camerr=" + camErr }
         out += " pip=" + (PiPManager.shared.ready ? "pronto" : "no")
         out += " pipattivo=" + (PiPManager.shared.active ? "si" : "no")
