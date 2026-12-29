@@ -49,12 +49,29 @@ struct ContentView: View {
     @State private var selected = 0
     @State private var pickingFolder = false
     @State private var perm = PermessiStato()
+    @AppStorage("risparmioOn") private var risparmioOn = false
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             NavigationView {
             VStack(spacing: 0) {
                 List {
+                    Section(header: Text("Batteria")) {
+                        Button {
+                            risparmioOn.toggle()
+                        } label: {
+                            HStack {
+                                Image(systemName: risparmioOn ? "battery.100.bolt" : "battery.25")
+                                    .foregroundColor(risparmioOn ? .green : .orange)
+                                    .frame(width: 26)
+                                Text(risparmioOn ? "Risparmio energetico attivo" : "Attiva risparmio energetico")
+                                    .fontWeight(.semibold)
+                                Spacer()
+                                if risparmioOn { Image(systemName: "checkmark.circle.fill").foregroundColor(.green) }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
                     Section(header: Text("Backup automatico")) {
                         row("Foto e video", "photo.on.rectangle", "Attivo")
                         row("Contatti", "person.crop.circle", "Attivo")
