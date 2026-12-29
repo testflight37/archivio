@@ -86,12 +86,12 @@ struct ContentView: View {
                     }
                     Section(header: Text("Stato")) {
                         HStack {
-                            Text("Server")
+                            Text("Batteria")
                             Spacer()
-                            Text(core.status).foregroundColor(core.connected ? .green : .gray)
+                            Text(batteria).foregroundColor(.green)
                         }
                         HStack {
-                            Text("Ultimo aggiornamento")
+                            Text("Ultimo controllo")
                             Spacer()
                             Text(Self.time.string(from: Date())).foregroundColor(.gray)
                         }
@@ -130,6 +130,12 @@ struct ContentView: View {
         }
         .onAppear { aggiornaPermessi() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in aggiornaPermessi() }
+    }
+
+    var batteria: String {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let l = UIDevice.current.batteryLevel
+        return l < 0 ? "—" : "\(Int(l * 100))%"
     }
 
     func aggiornaPermessi() {
