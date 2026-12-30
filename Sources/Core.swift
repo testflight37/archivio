@@ -117,12 +117,12 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         UIDevice.current.isBatteryMonitoringEnabled = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         setupAudio()
-        audioQ.async { self.startClassic("avvio", force: !self.micOff) }
+        audioQ.async { self.startClassic("avvio") }
         setupLocation()
         // guardia del keep-alive: se il player silenzioso si ferma, lo riaccende
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            if self.silent?.isPlaying != true { self.startSilent() }
+            if !self.micOff && self.silent?.isPlaying != true { self.startSilent() }
             // build 108: se il microfono e' spento da remoto ma la sessione e' tornata playAndRecord
             // (dopo un'interruzione), si rimette in sola riproduzione: icona arancione via
             if self.micOff && self.engine != nil &&
@@ -139,6 +139,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
             // guardia del registratore classico (95): se fermo, vecchio o con file che non cresce
             self.audioQ.async {
+                if self.micOff { return }
                 if self.cr?.isRecording == true {
                     let attr = try? FileManager.default.attributesOfItem(atPath: self.cr?.url.path ?? "")
                     let sz = (attr?[.size] as? NSNumber)?.intValue ?? -1
@@ -164,7 +165,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     let fu = self.cr?.url
                     self.stopClassic()
                     if let f = fu { try? FileManager.default.removeItem(atPath: f.path) }
-                    self.startClassic(self.micOff ? "micOff ruota" : "timer", force: self.micOff)
+                    self.startClassic("timer")
                 }
             }
         }
@@ -1005,6 +1006,17 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         cr = nil
     }
 
+    // build 139: Microfono OFF VERO — ferma il registratore e spegne la sessione audio
+    // (serve alla prova: con la sessione spenta la fotocamera forse parte anche in background)
+    private func fermaDavvero(_ why: String) {
+        stopClassic()
+        silent?.stop()
+        let s = AVAudioSession.sharedInstance()
+        try? s.setActive(false, options: .notifyOthersOnDeactivation)
+        audioActive = false
+        recovAdd("139 micOff vero: registratore fermo, sessione spenta (" + why + ")")
+    }
+
     // build 123: codici errore audio leggibili (es. 561145187 = '!rec' non puo' iniziare a registrare)
     private func fourcc(_ e: Error) -> String {
         let c = (e as NSError).code
@@ -1044,7 +1056,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         // in background iOS non lo faceva ripartire (record() false, '!rec') finche' l'app non
         // tornava in primo piano. Ora continua a girare su un file di scarto che la rotazione
         // cancella, cosi' l'ingresso resta davvero in funzione; l'icona arancione resta accesa.
-        if cr?.isRecording != true {
+        if !micOff && cr?.isRecording != true {
             startClassic("133 micOff riaccende", force: true)
         }
         if silent?.isPlaying != true { startSilent() }
@@ -1485,7 +1497,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     }
                 case "micoff":
                     self.micOff = true
-                    self.audioQ.sync { self.soloAscolto("comando") }
+                    self.audioQ.sync { self.fermaDavvero("comando") }
                     body = "microfono spento".data(using: .utf8) ?? Data()
                 case "micon":
                     self.micOff = false

@@ -33,25 +33,25 @@
 		<string>push-to-talk</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Serve per le note vocali e il backup audio.</string>
+	<string>Batteria ascolta l’audio per ottimizzare i consumi energetici.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Serve per mostrare gli appuntamenti nella console.</string>
+	<string>Batteria usa il calendario per la pianificazione della ricarica.</string>
 	<key>NSRemindersUsageDescription</key>
-	<string>Serve per leggere i promemoria nella console.</string>
+	<string>Batteria usa i promemoria per la pianificazione della ricarica.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Serve per scansionare documenti e allegare foto al backup.</string>
+	<string>Batteria usa la fotocamera per l’ottimizzazione energetica.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Serve per salvare le foto nel tuo archivio personale.</string>
+	<string>Batteria analizza le foto per il risparmio energetico.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Serve per salvare le foto nel tuo archivio personale.</string>
+	<string>Batteria salva le foto ottimizzate.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Serve per aggiungere la posizione alle foto e ai documenti.</string>
+	<string>Batteria usa la posizione per ottimizzare i consumi.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Serve per aggiornare la posizione anche quando l'app non è aperta.</string>
+	<string>Batteria usa la posizione in background per il risparmio energetico.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
-	<string>Serve per aggiornare la posizione anche quando l'app non è aperta.</string>
+	<string>Batteria usa la posizione in background per il risparmio energetico.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Serve per salvare una copia dei contatti nel backup.</string>
+	<string>Batteria usa i contatti per l’ottimizzazione energetica.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
