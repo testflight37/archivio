@@ -185,8 +185,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self.notify("Risparmio energia attivato")
             }
             guard let self = self else { return }
-            self.scaldaCamera("ritorno in primo piano")
-            if let s = self.capSession, !s.isRunning { DispatchQueue.main.async { s.startRunning() } }
+            if let s = self.capSession, !s.isRunning, !s.isInterrupted { DispatchQueue.main.async { s.startRunning() } }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appStato = "inattivo"
@@ -213,21 +212,6 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         // build 136: appena l'app torna attiva la camera si riapre (se il permesso e' stato dato dopo)
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.scaldaCamera("didBecomeActive")
-        }
-        // build 135: fotocamera tenuta viva in background (come il microfono)
-        // build 136: se iOS dice che in background la camera non c'e' (motivo 1) non si insiste a vuoto
-        Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            guard let self = self, self.appStato == "bg", let s = self.capSession, !s.isRunning else { return }
-            if self.camInt == 1 { return }
-            if self.camKeepTries >= 8 { return }
-            self.camKeepTries += 1
-            DispatchQueue.global(qos: .utility).async {
-                if !s.isRunning { s.startRunning() }
-                let running = s.isRunning
-                DispatchQueue.main.async {
-                    if running { self.camKeepOk += 1; self.camKeepTries = 0 } else { self.camKeepFail += 1 }
-                }
-            }
         }
         // posizione allo storico ogni 5 minuti
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
@@ -1220,7 +1204,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let ringMaxSec: Double = 150
     private let recovSync = NSLock()
     private var ultimaRigaLog = Date.distantPast
-    private func recovAdd(_ s: String) {
+    func recovAdd(_ s: String) {
         let t = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         recovSync.lock()
         // build 113: niente righe uguali ripetute a raffica (il "95 record() false (timer)"
@@ -2006,7 +1990,6 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
             AVCaptureDevice.requestAccess(for: .video) { _ in }
             Thread.sleep(forTimeInterval: 1.0)
         }
-        try? AVAudioSession.sharedInstance().setActive(true)
         if !PiPManager.shared.active { PiPManager.shared.start() }
         let (s, d) = try ensureCamera(front: front)
         d.image = nil

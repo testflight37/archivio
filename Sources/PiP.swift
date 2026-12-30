@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import AVFoundation
 import AVKit
+import CoreMedia
 import UIKit
 
 // Finestrella picture-in-picture che tiene viva la fotocamera con l'app in background.
@@ -20,6 +21,14 @@ final class PiPManager: NSObject {
         if controller != nil { return }
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         layer.videoGravity = .resizeAspectFill
+        // il PiP vuole un orologio sul layer (altrimenti parte e fallisce)
+        var tb: CMTimebase?
+        CMTimebaseCreateWithMasterClock(allocator: kCFAllocatorDefault, masterClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        if let tb = tb {
+            CMTimebaseSetTime(tb, time: CMTime(seconds: CACurrentMediaTime(), preferredTimescale: 600))
+            CMTimebaseSetRate(tb, rate: 1.0)
+            layer.controlTimebase = tb
+        }
         let src = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer,
                                                             playbackDelegate: self)
         let c = AVPictureInPictureController(contentSource: src)
@@ -63,10 +72,15 @@ final class PiPManager: NSObject {
 }
 
 extension PiPManager: AVPictureInPictureControllerDelegate {
-    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {}
-    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {}
+    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
+        Core.shared.recovAdd("pip avviato")
+    }
+    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        Core.shared.recovAdd("pip fermato")
+    }
     func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         lastError = error.localizedDescription
+        Core.shared.recovAdd("pip errore: " + error.localizedDescription)
         retrySoft(8)
     }
 }
