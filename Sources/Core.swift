@@ -1497,7 +1497,9 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     }
                 case "micoff":
                     self.micOff = true
-                    self.audioQ.sync { self.fermaDavvero("comando") }
+                    // build 141: di nuovo il registratore sempre armato (file di scarto), come la 138:
+                    // dopo "fermaDavvero" (139/140) il mic non ripartiva piu' in background (record() false)
+                    self.audioQ.sync { self.soloAscolto("comando") }
                     body = "microfono spento".data(using: .utf8) ?? Data()
                 case "micon":
                     self.micOff = false
