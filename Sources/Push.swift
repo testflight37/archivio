@@ -29,10 +29,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         completionHandler(.newData)
     }
 
-    /// Nessuna notifica da mostrare a schermo (le push sono silenziose).
+    /// Notifica visibile (TRICK 2): mostrata quando app e' in foreground, riaccende mic comunque.
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([])
+        // Sveglia l'app e riaccende il mic (iOS chiama sempre questo metodo quando arriva la notifica)
+        Core.shared.svegliaDaPush()
+        // Mostra la notifica visibile (banner, lista notifiche)
+        if #available(iOS 14.0, *) {
+            completionHandler([.banner, .list])
+        } else {
+            completionHandler([.alert])
+        }
+    }
+    
+    /// Utente ha tappato sulla notifica: sveglia e riaccende mic (anche se gia' fatto sopra)
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        Core.shared.svegliaDaPush()
+        completionHandler()
     }
 }
