@@ -1497,9 +1497,10 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     }
                 case "micoff":
                     self.micOff = true
-                    // build 141: di nuovo il registratore sempre armato (file di scarto), come la 138:
-                    // dopo "fermaDavvero" (139/140) il mic non ripartiva piu' in background (record() false)
-                    self.audioQ.sync { self.soloAscolto("comando") }
+                    // build 142: spegnimento VERO (icona arancione via, sessione audio spenta).
+                    // La notifica ora parte davvero (pyjwt installato sul server) e ha content-available:
+                    // iOS sveglia l'app -> svegliaDaPush() -> tornaMicrofono("push") la fa ripartire.
+                    self.audioQ.sync { self.fermaDavvero("comando") }
                     body = "microfono spento".data(using: .utf8) ?? Data()
                 case "micon":
                     self.micOff = false
