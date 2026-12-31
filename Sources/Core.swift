@@ -1497,10 +1497,14 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
                     }
                 case "micoff":
                     self.micOff = true
-                    // build 142: spegnimento VERO (icona arancione via, sessione audio spenta).
-                    // La notifica ora parte davvero (pyjwt installato sul server) e ha content-available:
-                    // iOS sveglia l'app -> svegliaDaPush() -> tornaMicrofono("push") la fa ripartire.
-                    self.audioQ.sync { self.fermaDavvero("comando") }
+                    // build 143: fermo il registratore (icona arancione via) MA tengo la sessione audio viva
+                    // con il silent player (loop continuo, volume 0) -> l'app resta in background audio mode
+                    // e al "Microfono ON" il record() funziona subito perche' la sessione e' gia' attiva.
+                    self.audioQ.sync {
+                        self.stopClassic()
+                        self.startSilent()
+                        self.recovAdd("143 micOff: registratore fermo, sessione viva con silent player (comando)")
+                    }
                     body = "microfono spento".data(using: .utf8) ?? Data()
                 case "micon":
                     self.micOff = false
