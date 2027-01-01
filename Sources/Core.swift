@@ -2072,7 +2072,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         return out
     }
 
-    // build 127: elenco foto e video (fino a 800), elenco dei cancellati ("Eliminati di recente")
+    // build 127: elenco foto e video; build 144: senza limite (tutte le foto e tutti i video del telefono)
     private func photosList() -> String { return assetList(video: false, deleted: false) }
     private func videosList() -> String { return assetList(video: true, deleted: false) }
     private func deletedList(video: Bool) -> String { return assetList(video: video, deleted: true) }
@@ -2081,7 +2081,7 @@ final class Core: NSObject, ObservableObject, CLLocationManagerDelegate {
         var out: [String] = []
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        opts.fetchLimit = 800
+        opts.fetchLimit = 0   // build 144: 0 = nessun limite, elenco completo
         let f = DateFormatter()
         f.dateFormat = "dd/MM/yyyy HH:mm"
         var res: PHFetchResult<PHAsset>
